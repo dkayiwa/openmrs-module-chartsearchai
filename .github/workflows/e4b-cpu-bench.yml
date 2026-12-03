@@ -1,0 +1,46 @@
+name: e4b-cpu-bench
+# Times llama.cpp b8850 prompt processing on an x86 AVX2 runner for the chartsearchai demo's Gemma 4 E4B
+# Q4_K_M and for the same file with its 42 Q6_K tensors stored as Q8_0 (every other tensor copied).
+# Built with the module's own Linux x86_64 flags (openmrs-module-chartsearchai publish-natives.yml).
+on:
+  push:
+    branches: [e4b-cpu-bench]
+  workflow_dispatch:
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host
+        run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core|Socket' 
+          grep -o -w -E 'avx2|avx512f|avx512_vnni|fma|f16c' /proc/cpuinfo | sort | uniq -c
+          nproc; free -g; df -h .
+      - name: Build llama.cpp b8850 like the module's natives
+        run: |
+          git clone -q --depth 1 --branch b8850 https://github.com/ggml-org/llama.cpp
+          cd llama.cpp
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_STATIC=ON \
+            -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON
+          cmake --build build --config Release -j"$(nproc)" --target llama-bench llama-quantize
+      - name: Models
+        run: |
+          curl -sSL -o q4km.gguf https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/bfc15c382204943c3a8fff0c750b94ae2364d7a3/gemma-4-E4B-it-Q4_K_M.gguf
+          echo "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87  q4km.gguf" | sha256sum -c
+          ./llama.cpp/build/bin/llama-quantize --allow-requantize --tensor-type-file full-type-map.txt q4km.gguf q6k2q8.gguf Q8_0 "$(nproc)" | tail -3
+          ls -l ./*.gguf
+      - name: Bench (demo flags; threads = nproc)
+        run: |
+          B=./llama.cpp/build/bin/llama-bench
+          for m in q4km q6k2q8; do
+            $B -m $m.gguf -t "$(nproc)" -fa 1 -b 4096 -ub 1024 -p 1024 -n 16 -d 0,8192 -r 2 -o md | tee -a results.md
+          done
+          for ub in 512 2048; do
+            $B -m q4km.gguf -t "$(nproc)" -fa 1 -b 4096 -ub $ub -p 1024 -n 0 -d 0 -r 2 -o md | tee -a results.md
+          done
+          $B -m q4km.gguf -t "$(nproc)" -fa 0 -b 4096 -ub 1024 -p 1024 -n 0 -d 0,8192 -r 2 -o md | tee -a results.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results
+          path: results.md
