@@ -1,7 +1,8 @@
 name: e4b-cpu-bench
-# Times llama.cpp b8850 prompt processing on an x86 AVX2 runner for the chartsearchai demo's Gemma 4 E4B
+# Times llama.cpp b8850 prompt processing on x86 AVX2 runners for the chartsearchai demo's Gemma 4 E4B
 # Q4_K_M and for the same file with its 42 Q6_K tensors stored as Q8_0 (every other tensor copied).
 # Built with the module's own Linux x86_64 flags (openmrs-module-chartsearchai publish-natives.yml).
+# Four identical jobs, because the runner fleet mixes Intel and AMD and the demo is AMD EPYC-Milan.
 on:
   push:
     branches: [e4b-cpu-bench]
@@ -10,13 +11,16 @@ jobs:
   bench:
     runs-on: ubuntu-24.04
     timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - name: Host
         run: |
-          lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core|Socket' 
-          grep -o -w -E 'avx2|avx512f|avx512_vnni|fma|f16c' /proc/cpuinfo | sort | uniq -c
-          nproc; free -g; df -h .
+          lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core|Socket'
+          grep -o -w -E 'avx2|avx512f' /proc/cpuinfo | sort | uniq -c
       - name: Build llama.cpp b8850 like the module's natives
         run: |
           git clone -q --depth 1 --branch b8850 https://github.com/ggml-org/llama.cpp
@@ -28,19 +32,10 @@ jobs:
         run: |
           curl -sSL -o q4km.gguf https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/bfc15c382204943c3a8fff0c750b94ae2364d7a3/gemma-4-E4B-it-Q4_K_M.gguf
           echo "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87  q4km.gguf" | sha256sum -c
-          ./llama.cpp/build/bin/llama-quantize --allow-requantize --tensor-type-file full-type-map.txt q4km.gguf q6k2q8.gguf Q8_0 "$(nproc)" | tail -3
-          ls -l ./*.gguf
+          ./llama.cpp/build/bin/llama-quantize --allow-requantize --tensor-type-file full-type-map.txt q4km.gguf q6k2q8.gguf Q8_0 "$(nproc)" | tail -2
+          sha256sum q6k2q8.gguf
       - name: Bench (demo flags; threads = nproc)
         run: |
-          B=./llama.cpp/build/bin/llama-bench
           for m in q4km q6k2q8; do
-            $B -m $m.gguf -t "$(nproc)" -fa 1 -b 4096 -ub 1024 -p 1024 -n 16 -d 0,8192 -r 2 -o md | tee -a results.md
+            ./llama.cpp/build/bin/llama-bench -m $m.gguf -t "$(nproc)" -fa 1 -b 4096 -ub 1024 -p 1024 -n 16 -d 0,8192 -r 2 -o md
           done
-          for ub in 512 2048; do
-            $B -m q4km.gguf -t "$(nproc)" -fa 1 -b 4096 -ub $ub -p 1024 -n 0 -d 0 -r 2 -o md | tee -a results.md
-          done
-          $B -m q4km.gguf -t "$(nproc)" -fa 0 -b 4096 -ub 1024 -p 1024 -n 0 -d 0,8192 -r 2 -o md | tee -a results.md
-      - uses: actions/upload-artifact@v4
-        with:
-          name: results
-          path: results.md
