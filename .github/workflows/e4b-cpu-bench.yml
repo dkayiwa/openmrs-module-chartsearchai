@@ -1,8 +1,8 @@
 name: e4b-cpu-bench
-# Times llama.cpp b8850 prompt processing for the chartsearchai demo's Gemma 4 E4B Q4_K_M and for the same file
-# with its 42 Q6_K tensors stored as Q8_0 (every other tensor copied), built with the module's own Linux x86_64 flags
-# (openmrs-module-chartsearchai publish-natives.yml). The demo is AMD EPYC-Milan and every earlier job landed on an
-# Intel Xeon, so each job here reports its CPU and runs the benchmark only when that CPU is AMD.
+# Times prompt processing for the chartsearchai demo's Gemma 4 E4B Q4_K_M under llama.cpp b8850 (the module's pinned
+# version) and v1.1.0 (the latest release), both built with the module's own Linux x86_64 flags
+# (openmrs-module-chartsearchai publish-natives.yml), on the same runner. The demo is AMD EPYC-Milan, so each job
+# reports its CPU and benches only when that CPU is AMD.
 on:
   push:
     branches: [e4b-cpu-bench]
@@ -22,26 +22,25 @@ jobs:
         id: host
         run: |
           lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core|Socket'
-          grep -o -w -E 'avx2|avx512f' /proc/cpuinfo | sort | uniq -c
           if grep -q -m1 'AuthenticAMD' /proc/cpuinfo; then echo "amd=true" >> "$GITHUB_OUTPUT"; else echo "amd=false" >> "$GITHUB_OUTPUT"; fi
-      - name: Build llama.cpp b8850 like the module's natives
+      - name: Build llama.cpp b8850 and v1.1.0 like the module's natives
         if: steps.host.outputs.amd == 'true'
         run: |
-          git clone -q --depth 1 --branch b8850 https://github.com/ggml-org/llama.cpp
-          cd llama.cpp
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_STATIC=ON \
-            -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON
-          cmake --build build --config Release -j"$(nproc)" --target llama-bench llama-quantize
-      - name: Models
+          for v in b8850 v1.1.0; do
+            git clone -q --depth 1 --branch $v https://github.com/ggml-org/llama.cpp llama-$v
+            cmake -S llama-$v -B llama-$v/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_STATIC=ON \
+              -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON > /tmp/cmake-$v.log
+            cmake --build llama-$v/build --config Release -j"$(nproc)" --target llama-bench > /tmp/build-$v.log
+          done
+      - name: Model
         if: steps.host.outputs.amd == 'true'
         run: |
           curl -sSL -o q4km.gguf https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/bfc15c382204943c3a8fff0c750b94ae2364d7a3/gemma-4-E4B-it-Q4_K_M.gguf
           echo "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87  q4km.gguf" | sha256sum -c
-          ./llama.cpp/build/bin/llama-quantize --allow-requantize --tensor-type-file full-type-map.txt q4km.gguf q6k2q8.gguf Q8_0 "$(nproc)" | tail -2
-          sha256sum q6k2q8.gguf
       - name: Bench (demo flags; threads = nproc)
         if: steps.host.outputs.amd == 'true'
         run: |
-          for m in q4km q6k2q8; do
-            ./llama.cpp/build/bin/llama-bench -m $m.gguf -t "$(nproc)" -fa 1 -b 4096 -ub 1024 -p 1024 -n 16 -d 0,8192 -r 2 -o md
+          for v in b8850 v1.1.0; do
+            echo "== llama.cpp $v"
+            ./llama-$v/build/bin/llama-bench -m q4km.gguf -t "$(nproc)" -fa 1 -b 4096 -ub 1024 -p 1024 -n 16 -d 0,8192 -r 2 -o md
           done
