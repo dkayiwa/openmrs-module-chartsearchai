@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       llama_cpp_version:
-        description: 'llama.cpp release tag (e.g. b8850)'
+        description: 'llama.cpp release tag (e.g. v1.1.0)'
         required: true
-        default: 'b8850'
+        default: 'v1.1.0'
 
 env:
   LLAMA_VERSION: ${{ github.event.inputs.llama_cpp_version }}
@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             platform: Mac
             arch: aarch64
             binary: llama-server
@@ -28,7 +28,7 @@ jobs:
             # older M-series chips and on virtualised ARM CPUs (e.g. Docker on Mac
             # doesn't expose every extension the runner's M-series supports).
             cmake_extra: '-DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a -DLLAMA_OPENSSL=OFF'
-          - os: macos-14
+          - os: macos-15
             platform: Mac
             arch: x86_64
             binary: llama-server
