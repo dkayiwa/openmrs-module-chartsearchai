@@ -1,0 +1,80 @@
+name: e4b-quality-replay
+# Replays the chartsearchai module's own answer requests (11 demo charts x 10 questions, built by the module's code
+# and kept here encrypted) against the b8850 llama-server the natives published last (build 23) and the v1.1.0 one
+# publish-natives.yml builds (fork run 47578001258), one after the other on the same runner, with the module's flags
+# and child environment. The responses leave encrypted; the logs carry only status codes and times.
+on:
+  push:
+    branches: [e4b-quality-replay]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        patient: [dd55401d, dd557476, dd55b664, dd65891e, dd658b1b, dd65b0e2, dd73bcee, dd74d8b8, dd7bc59b, dd8ee297, dd923e9c]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host
+        run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)'
+          grep -o -m1 -w 'avx2\|avx512f' /proc/cpuinfo | sort -u | tr '\n' ' '; echo
+          free -g | head -2; echo "ulimit -l: $(ulimit -l)"
+      - name: Binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p b8850 v1.1.0
+          curl -sSfL -o natives.jar https://openmrs.jfrog.io/artifactory/snapshots/org/openmrs/module/llama-server-natives/1.0.0-SNAPSHOT/llama-server-natives-1.0.0-20260615.194719-23.jar
+          unzip -q -j natives.jar 'llama-server/Linux/x86_64/llama-server' -d b8850
+          gh run download 47578001258 -R "$GITHUB_REPOSITORY" -n Linux---x86_64 -D v1.1.0
+          chmod +x b8850/llama-server v1.1.0/llama-server
+          printf '%s  %s\n' 873661e9514b04c20e14a2eb4b9d3f8503bd1516d8e70c4578e4b28df6bec4ff b8850/llama-server \
+            2a5110ab462a90083e9bd51714ae43ce3b2e982ad262712d70a701ed20327c2a v1.1.0/llama-server | sha256sum -c
+      - name: Model
+        run: |
+          curl -sSL -o q4km.gguf https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/bfc15c382204943c3a8fff0c750b94ae2364d7a3/gemma-4-E4B-it-Q4_K_M.gguf
+          echo "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87  q4km.gguf" | sha256sum -c
+      - name: Bodies
+        env:
+          REPLAY_KEY: ${{ secrets.REPLAY_KEY }}
+        run: |
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:REPLAY_KEY -in bodies.tar.gz.enc | tar xz
+          echo "bodies for this patient: $(ls bodies | grep -c "^${{ matrix.patient }}-q")"
+      - name: Replay
+        run: |
+          set -u
+          mkdir -p out
+          for v in b8850 v1.1.0; do
+            mkdir -p out/$v
+            LLAMA_ARG_MLOCK=1 LLAMA_ARG_LOAD_MODE=mmap+mlock ./$v/llama-server -m q4km.gguf --port 18299 \
+              --host 127.0.0.1 --no-webui -ngl 99 -fa on -c 32768 --parallel 1 -b 4096 -ub 1024 --cache-reuse 0 \
+              --cache-ram 0 --reasoning-budget 0 > out/server-$v.log 2>&1 &
+            srv=$!
+            for i in $(seq 1 150); do curl -sf http://127.0.0.1:18299/health > /dev/null && break; kill -0 $srv || break; sleep 2; done
+            curl -sf http://127.0.0.1:18299/health > /dev/null || { echo "$v did not come up"; exit 1; }
+            for q in 0 1 2 3 4 5 6 7 8 9; do
+              start=$(date +%s)
+              code=$(curl -s -o out/$v/${{ matrix.patient }}-q$q.json -w '%{http_code}' --max-time 4000 \
+                -H 'Content-Type: application/json' --data-binary @bodies/${{ matrix.patient }}-q$q.json \
+                http://127.0.0.1:18299/v1/chat/completions)
+              echo "$v q$q HTTP $code in $(( $(date +%s) - start )) s"
+            done
+            kill $srv; wait $srv || true
+          done
+      - name: Encrypt the responses
+        if: always()
+        env:
+          REPLAY_KEY: ${{ secrets.REPLAY_KEY }}
+        run: tar czf - out | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:REPLAY_KEY -out responses-${{ matrix.patient }}.enc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: responses-${{ matrix.patient }}
+          path: responses-${{ matrix.patient }}.enc
+          retention-days: 7
