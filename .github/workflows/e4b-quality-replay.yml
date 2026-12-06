@@ -4,9 +4,12 @@ name: e4b-quality-replay
 # publish-natives.yml builds (fork run 47578001258), one after the other on the same runner, with the module's flags
 # and child environment. The responses leave encrypted; the logs carry only status codes and times.
 on:
-  push:
-    branches: [e4b-quality-replay]
   workflow_dispatch:
+    inputs:
+      arms:
+        description: 'Space-separated arms: b8850, v1.1.0, each optionally suffixed -again or -fa-off'
+        required: true
+        default: 'b8850 v1.1.0'
 permissions:
   contents: read
   actions: read
@@ -50,10 +53,13 @@ jobs:
         run: |
           set -u
           mkdir -p out
-          for v in b8850 v1.1.0; do
+          for v in ${{ github.event.inputs.arms }}; do
+            build=${v%%-*}
+            fa=on; case $v in *-fa-off) fa=off;; esac
+            [ -x ./$build/llama-server ] || { echo "unknown arm $v"; exit 1; }
             mkdir -p out/$v
-            LLAMA_ARG_MLOCK=1 LLAMA_ARG_LOAD_MODE=mmap+mlock ./$v/llama-server -m q4km.gguf --port 18299 \
-              --host 127.0.0.1 --no-webui -ngl 99 -fa on -c 32768 --parallel 1 -b 4096 -ub 1024 --cache-reuse 0 \
+            LLAMA_ARG_MLOCK=1 LLAMA_ARG_LOAD_MODE=mmap+mlock ./$build/llama-server -m q4km.gguf --port 18299 \
+              --host 127.0.0.1 --no-webui -ngl 99 -fa $fa -c 32768 --parallel 1 -b 4096 -ub 1024 --cache-reuse 0 \
               --cache-ram 0 --reasoning-budget 0 > out/server-$v.log 2>&1 &
             srv=$!
             for i in $(seq 1 150); do curl -sf http://127.0.0.1:18299/health > /dev/null && break; kill -0 $srv || break; sleep 2; done
